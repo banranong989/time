@@ -450,6 +450,43 @@
       background: var(--danger-bg);
     }
 
+    .btn-outline-danger {
+      background: var(--surface);
+      color: var(--danger);
+      border-color: #fca5a5;
+    }
+
+    .btn-outline-danger:hover:not(:disabled) {
+      background: var(--danger-bg);
+      border-color: var(--danger);
+    }
+
+    .btn-danger {
+      background: var(--danger);
+      color: #ffffff;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: var(--danger-hover);
+    }
+
+    .archive-summary {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--ink);
+    }
+
+    .modal-footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--space-2);
+      margin-top: var(--space-2);
+    }
+
     .btn-block {
       width: 100%;
       padding: 12px 16px;
@@ -901,6 +938,19 @@
         width: 100%;
       }
 
+      #archiveClearBtn {
+        grid-column: 1 / -1;
+      }
+
+      .modal-footer {
+        flex-direction: column-reverse;
+        align-items: stretch;
+      }
+
+      .modal-footer .btn {
+        width: 100%;
+      }
+
       .storage-actions {
         flex-direction: column;
         align-items: stretch;
@@ -1192,6 +1242,9 @@
             <button type="button" id="downloadCsvBtn" class="btn btn-primary btn-sm" disabled>
               ดาวน์โหลดไฟล์ CSV
             </button>
+            <button type="button" id="archiveClearBtn" class="btn btn-outline-danger btn-sm" disabled>
+              สำรอง CSV และล้างข้อมูลเก่า
+            </button>
           </div>
         </div>
 
@@ -1242,6 +1295,47 @@
     </div>
   </div>
 
+  <!-- Archive CSV & Clear Old Data Modal -->
+  <div id="archiveModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="archiveModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title" id="archiveModalTitle">สำรอง CSV และล้างข้อมูลเก่า</h3>
+        <button type="button" id="closeArchiveModalBtn" class="btn btn-secondary btn-sm">ปิด</button>
+      </div>
+      <div class="modal-body">
+        <p class="storage-desc">
+          เลือกช่วงข้อมูลที่ต้องการ ระบบจะดาวน์โหลดไฟล์ <code>.csv</code> เก็บไว้ในเครื่องก่อน แล้วจึงลบรายการที่เลือกออกจาก Firebase และตารางในเครื่อง
+        </p>
+
+        <div class="field">
+          <label for="archivePeriodSelect">ช่วงข้อมูลที่ต้องการสำรองและล้าง</label>
+          <select id="archivePeriodSelect" class="select">
+            <option value="prev_month">ข้อมูลก่อนเดือนปัจจุบันทั้งหมด</option>
+            <option value="older_30">ข้อมูลเก่ากว่า 30 วัน</option>
+            <option value="older_90">ข้อมูลเก่ากว่า 90 วัน</option>
+            <option value="custom_before">ข้อมูลก่อนวันที่ที่กำหนด</option>
+            <option value="all">ข้อมูลทั้งหมดที่มีอยู่</option>
+          </select>
+        </div>
+
+        <div id="archiveCustomDateWrap" class="field" hidden>
+          <label for="archiveCutoffDate">ลบข้อมูลที่บันทึกก่อนวันที่</label>
+          <input type="date" id="archiveCutoffDate" class="input">
+        </div>
+
+        <div id="archiveSummary" class="archive-summary" aria-live="polite"></div>
+        <div id="archiveError" class="form-error" role="alert"></div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelArchiveBtn" class="btn btn-secondary">ยกเลิก</button>
+          <button type="button" id="confirmArchiveBtn" class="btn btn-danger" disabled>
+            สำรอง CSV และล้างข้อมูลที่เลือก
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       const STORAGE_KEY = 'guard_patrol_checkins_v1';
@@ -1277,10 +1371,21 @@
       const logTableBody = document.getElementById('logTableBody');
       const copyCsvBtn = document.getElementById('copyCsvBtn');
       const downloadCsvBtn = document.getElementById('downloadCsvBtn');
+      const archiveClearBtn = document.getElementById('archiveClearBtn');
 
       const csvModal = document.getElementById('csvModal');
       const csvPreviewText = document.getElementById('csvPreviewText');
       const closeModalBtn = document.getElementById('closeModalBtn');
+
+      const archiveModal = document.getElementById('archiveModal');
+      const closeArchiveModalBtn = document.getElementById('closeArchiveModalBtn');
+      const cancelArchiveBtn = document.getElementById('cancelArchiveBtn');
+      const archivePeriodSelect = document.getElementById('archivePeriodSelect');
+      const archiveCustomDateWrap = document.getElementById('archiveCustomDateWrap');
+      const archiveCutoffDate = document.getElementById('archiveCutoffDate');
+      const archiveSummary = document.getElementById('archiveSummary');
+      const archiveError = document.getElementById('archiveError');
+      const confirmArchiveBtn = document.getElementById('confirmArchiveBtn');
 
       // Live Thai Clock
       function updateClock() {
@@ -1456,6 +1561,7 @@
         tableWrap.hidden = !hasRecords;
         copyCsvBtn.disabled = !hasRecords;
         downloadCsvBtn.disabled = !hasRecords;
+        archiveClearBtn.disabled = !hasRecords;
 
         if (!hasRecords) {
           logTableBody.innerHTML = '';
@@ -1670,14 +1776,15 @@
         return str;
       }
 
-      function buildCsvContent() {
+      function buildCsvContent(targetList) {
+        const list = Array.isArray(targetList) ? targetList : records;
         const headers = ['ลำดับ', 'วันที่', 'เวลา', 'จุดตรวจ', 'ชื่อผู้ตรวจ', 'สถานะ', 'หมายเหตุ', 'ไฟล์แนบ'];
         const lines = [headers.map(csvEscape).join(',')];
 
-        records.forEach(function (rec, idx) {
+        list.forEach(function (rec, idx) {
           const { dateStr, timeStr } = formatThaiDateTime(rec.timestamp);
           const row = [
-            records.length - idx,
+            list.length - idx,
             dateStr,
             timeStr,
             rec.checkpoint,
@@ -1692,10 +1799,29 @@
         return lines.join('\r\n');
       }
 
+      function triggerCsvDownload(targetList, filenamePrefix) {
+        const csvText = '\uFEFF' + buildCsvContent(targetList);
+        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const now = new Date();
+        const dateStamp = now.getFullYear() + '-' +
+          String(now.getMonth() + 1).padStart(2, '0') + '-' +
+          String(now.getDate()).padStart(2, '0');
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filenamePrefix + '-' + dateStamp + '.csv';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 1000);
+      }
+
       // Copy CSV
       copyCsvBtn.addEventListener('click', function () {
         if (records.length === 0) return;
-        const csvText = buildCsvContent();
+        const csvText = buildCsvContent(records);
 
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(csvText).then(function () {
@@ -1732,22 +1858,147 @@
       // Download CSV (with UTF-8 BOM for Thai Excel compatibility)
       downloadCsvBtn.addEventListener('click', function () {
         if (records.length === 0) return;
-        const csvText = '\uFEFF' + buildCsvContent();
-        const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
+        triggerCsvDownload(records, 'guard-patrol-log');
+      });
+
+      // Archive CSV & Clear Old Data Modal
+      function getArchiveTargets() {
+        const period = archivePeriodSelect.value;
         const now = new Date();
-        const dateStamp = now.getFullYear() + '-' +
-          String(now.getMonth() + 1).padStart(2, '0') + '-' +
-          String(now.getDate()).padStart(2, '0');
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'guard-patrol-log-' + dateStamp + '.csv';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(function () {
-          URL.revokeObjectURL(url);
-        }, 1000);
+
+        if (period === 'all') {
+          return records.slice();
+        }
+
+        let cutoffTime = null;
+        if (period === 'prev_month') {
+          cutoffTime = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+        } else if (period === 'older_30') {
+          cutoffTime = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+        } else if (period === 'older_90') {
+          cutoffTime = now.getTime() - 90 * 24 * 60 * 60 * 1000;
+        } else if (period === 'custom_before') {
+          if (!archiveCutoffDate.value) return [];
+          const parsed = new Date(archiveCutoffDate.value + 'T00:00:00');
+          if (isNaN(parsed.getTime())) return [];
+          cutoffTime = parsed.getTime();
+        }
+
+        if (cutoffTime === null) return [];
+
+        return records.filter(function (rec) {
+          const t = new Date(rec.timestamp).getTime();
+          return !isNaN(t) && t < cutoffTime;
+        });
+      }
+
+      function updateArchiveSummary() {
+        archiveError.textContent = '';
+        archiveError.classList.remove('is-visible');
+
+        const isCustom = archivePeriodSelect.value === 'custom_before';
+        archiveCustomDateWrap.hidden = !isCustom;
+
+        const targets = getArchiveTargets();
+        if (isCustom && !archiveCutoffDate.value) {
+          archiveSummary.textContent = 'กรุณาเลือกวันที่เพื่อตรวจสอบจำนวนรายการเก่า';
+          confirmArchiveBtn.disabled = true;
+          return;
+        }
+
+        if (targets.length === 0) {
+          archiveSummary.textContent = 'ไม่พบรายการที่ตรงตามเงื่อนไขในช่วงเวลานี้ (มีทั้งหมด ' + records.length + ' รายการ)';
+          confirmArchiveBtn.disabled = true;
+        } else {
+          archiveSummary.textContent = 'พบรายการที่จะถูกสำรองเป็น CSV และลบออก ' + targets.length + ' รายการ (จากทั้งหมด ' + records.length + ' รายการ)';
+          confirmArchiveBtn.disabled = false;
+        }
+      }
+
+      function closeArchiveModal() {
+        archiveModal.classList.remove('is-open');
+      }
+
+      archiveClearBtn.addEventListener('click', function () {
+        if (records.length === 0) return;
+        const now = new Date();
+        if (!archiveCutoffDate.value) {
+          archiveCutoffDate.value = now.getFullYear() + '-' +
+            String(now.getMonth() + 1).padStart(2, '0') + '-' +
+            String(now.getDate()).padStart(2, '0');
+        }
+        updateArchiveSummary();
+        archiveModal.classList.add('is-open');
+      });
+
+      archivePeriodSelect.addEventListener('change', updateArchiveSummary);
+      archiveCutoffDate.addEventListener('change', updateArchiveSummary);
+      closeArchiveModalBtn.addEventListener('click', closeArchiveModal);
+      cancelArchiveBtn.addEventListener('click', closeArchiveModal);
+
+      archiveModal.addEventListener('click', function (e) {
+        if (e.target === archiveModal) {
+          closeArchiveModal();
+        }
+      });
+
+      confirmArchiveBtn.addEventListener('click', async function () {
+        const targets = getArchiveTargets();
+        if (targets.length === 0) return;
+
+        archiveError.textContent = '';
+        archiveError.classList.remove('is-visible');
+
+        // 1. Download CSV backup first
+        triggerCsvDownload(targets, 'guard-patrol-archive');
+
+        // 2. Delete matching records from Firebase RTDB & local state
+        confirmArchiveBtn.disabled = true;
+        const originalLabel = confirmArchiveBtn.textContent;
+        confirmArchiveBtn.textContent = 'กำลังล้างข้อมูลเก่า...';
+
+        const removedIds = new Set();
+        let failedCount = 0;
+
+        for (let i = 0; i < targets.length; i++) {
+          const rec = targets[i];
+          if (rec.firebaseKey) {
+            try {
+              const res = await fetch(
+                FIREBASE_DB_URL + '/' + FIREBASE_NODE + '/' + encodeURIComponent(rec.firebaseKey) + '.json',
+                { method: 'DELETE' }
+              );
+              if (res.ok) {
+                removedIds.add(rec.id);
+              } else {
+                failedCount++;
+              }
+            } catch (err) {
+              failedCount++;
+            }
+          } else {
+            removedIds.add(rec.id);
+          }
+        }
+
+        if (removedIds.size > 0) {
+          records = records.filter(function (rec) {
+            return !removedIds.has(rec.id);
+          });
+          saveRecords();
+          renderTable();
+          markLastSyncNow();
+        }
+
+        confirmArchiveBtn.textContent = originalLabel;
+
+        if (failedCount > 0) {
+          updateArchiveSummary();
+          archiveError.textContent = 'ดาวน์โหลดไฟล์ CSV แล้ว และลบได้ ' + removedIds.size + ' รายการ (มี ' + failedCount + ' รายการที่ลบจาก Firebase ไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อหรือสิทธิ์ Rules)';
+          archiveError.classList.add('is-visible');
+        } else {
+          closeArchiveModal();
+        }
       });
 
       // Initial load (local cache first, then sync with Firebase RTDB)
